@@ -14,7 +14,9 @@ cd Luka_Davlasheridze_Lineate_CheckoutOverview_FormaFinalized
 docker compose up --build
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Migrations and the catalog are applied on startup. The staff token appears in the output, or in `docker compose logs app`.
+Open [http://localhost:3000](http://localhost:3000). Migrations and the catalog are applied on startup. The staff token appears in the output. If port 3000 is taken, set another one with `PORT=3001` in `.env`.
+
+Then follow the [review guide](#review-guide).
 
 Stop with Ctrl+C. Orders stay in a Docker volume. `docker compose down --volumes` deletes them and gives you a fresh store.
 
@@ -38,14 +40,63 @@ npm run build
 npm start
 ```
 
-### Try the checkout
+## Review guide
 
-1. Add the Sol Cup & Saucer twice and the Loop Vase once. Open **Bag** and check the $148 total.
-2. Remove the vase. Reload the page. The two cups should still be in the bag, totaling $69.
-3. Choose **Place order**. If you are signed out, the panel asks you to create an account or sign in. No order exists yet.
-4. Choose **Create account and place order**. The receipt shows the order number and the prices saved by the server. Choose **Continue to payment**.
-5. Choose **Pay $69**. The status changes to **Paid** and the timeline shows the remaining steps.
-6. To test limited stock on a fresh database, open two browser windows in separate profiles and add the single Halo Lamp in each. Register a different account in each. Place the first order, then try the second. The second bag stays editable and shows that the lamp is unavailable.
+This walkthrough takes about 10 minutes on a fresh store. Use a normal browser window for the shopper and a private window for staff, so you can watch both sides at once.
+
+### Staff token
+
+Staff pages need a token. The app prints it when it starts:
+
+```text
+Local staff token for Manage orders: <token>
+```
+
+With Docker, `docker compose logs app` shows it again. Each start creates a new token, so use the last one printed. To keep the same token, set `STAFF_TOKEN` in `.env` (see [Configuration](#configuration-and-data)).
+
+### 1. Shop and order as a customer
+
+1. Open the search icon and type `lighting`. Three products match by category. Type `dome lamp` to match one by name.
+2. Close the search. Add the Sol Cup & Saucer twice and the Loop Vase once. Open **Bag** and check the $148 total.
+3. Remove the vase. Reload the page. The two cups should still be in the bag, totaling $69.
+4. Choose **Place order**. The panel asks you to create an account or sign in. No order exists yet.
+5. Enter any name, email and password of at least 8 characters. The email is not verified. Choose **Create account and place order**. The receipt shows the order number and the prices saved by the server.
+6. Choose **Continue to payment**, then **Pay $69**. No card is needed. The status changes from **Pending** to **Paid** and the timeline shows the remaining steps.
+
+Leave this order open. You can return to it from **My orders** in the header, or the package icon on mobile.
+
+### 2. Fulfill the order as staff
+
+1. In the private window, choose **Manage orders** in the footer. Paste the staff token and choose **View orders**.
+2. Select the order and choose **Confirm order**, **Mark as shipped**, then **Mark as delivered**.
+3. Watch the shopper's window. Each status appears there within about five seconds, without reloading.
+
+Staff cannot confirm an unpaid order. After shipping, neither side can cancel.
+
+### 3. Cancel and refund
+
+1. As the shopper, close the panel and select the Flute Bowl. It shows 5 in stock. Buy one and pay for it. The product now shows 4 in stock.
+2. In **My orders**, open the new order. Choose **Cancel order**, then **Confirm cancellation**. The product shows 5 in stock again.
+3. As staff, open the cancelled order and choose **Mark as refunded**.
+
+### 4. Compete for the last item
+
+1. Only one Halo Lamp exists. Add it to the bag in both windows.
+2. Place the order in the shopper's window.
+3. Place the order in the private window with a different account. The order is refused, and the bag stays editable and shows that the lamp is unavailable.
+
+### Where each requirement is covered
+
+| Requirement | See it in the app | Main code | Tests |
+| --- | --- | --- | --- |
+| Browse a catalog | Home page, filters, sorting and search | `src/Catalog.jsx`, `src/search.js` | `e2e/catalog.spec.js`, `tests/search.test.js` |
+| Add, remove and update cart items | Part 1, steps 2 and 3 | `src/cart.js`, `src/useShop.js` | `tests/cart.test.js`, `e2e/checkout.spec.js` |
+| Subtotal and total | Part 1, step 2 | `src/cart.js`, `server/orders.js` | `tests/cart.test.js`, `tests/api.test.js` |
+| Create and persist orders | Part 1, step 5. Restart the app and check **My orders**. | `server/orders.js`, `server/migrations/` | `tests/api.test.js` |
+| Inventory and no overselling | Parts 3 and 4 | `server/orders.js` | `tests/api.test.js`, `e2e/catalog.spec.js` |
+| Order statuses | Parts 2 and 3 | `shared/lifecycle.js` | `e2e/lifecycle.spec.js`, `e2e/tracking.spec.js` |
+| Concurrent purchases and transactions | Part 4 | `server/orders.js`, `server/transaction.js` | `tests/api.test.js`, `e2e/resilience.spec.js` |
+| Server-side prices | Part 1, step 5 | `server/orders.js` | `tests/api.test.js` |
 
 This is a demo store. Orders and accounts persist and inventory changes. Payment is simulated, so no card details are requested. There is no email verification, password reset, shipping address or delivery service. Prices are in USD. Shipping is free and there are no discounts or added taxes, so subtotal and total are equal.
 
@@ -61,11 +112,7 @@ This is a demo store. Orders and accounts persist and inventory changes. Payment
 | Cancelled | Refund, if it was paid | View history |
 | Refunded | View history | View history |
 
-1. Register or sign in and place an order. Only the account that owns an order can pay for it.
-2. **My orders** lists the account's orders on any device. It asks you to sign in first. On mobile, use the package icon in the header.
-3. To act as staff, open **Manage orders** in the footer. Paste the staff token printed at startup, or the private token you configured. Select the order.
-4. Choose **Confirm order**, **Mark as shipped**, then **Mark as delivered**. The staff token stays in memory only while the drawer is open. An open order or order list checks for changes every five seconds while its tab is visible, so the shopper sees each step without reloading.
-5. Try another order. From either view, choose **Cancel order** and confirm. All reserved quantities return to inventory once. Shipment closes the cancellation window. Staff can mark a cancelled order as refunded if it was paid.
+Only the account that owns an order can see it, pay for it or cancel it as a shopper. **My orders** lists the account's orders on any device. The staff token stays in memory only while the drawer is open. An open order or order list checks for changes every five seconds while its tab is visible.
 
 Stock is deducted when an order becomes pending. An order that is not paid within 30 minutes is cancelled automatically and its stock is released. Each status update locks the order row, checks its history and writes a new entry in the same transaction as any inventory changes. Repeating the current status has no additional effect. If two updates compete, such as payment and expiry, only one can succeed.
 
