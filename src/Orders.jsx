@@ -1,0 +1,282 @@
+import { useCallback, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, ChevronRight, LockKeyhole, Package, RefreshCw, X } from 'lucide-react';
+import { canTransition, fulfillment, paymentWindowMinutes, statuses } from '../shared/lifecycle.js';
+import { AccountForm } from './AccountForm.jsx';
+import { api, errorMessage } from './api.js';
+import { money } from './cart.js';
+import { useLive } from './useLive.js';
+import './orders.css';
+
+const label = {
+  pending: 'Pending', paid: 'Paid', confirmed: 'Confirmed', shipped: 'Shipped',
+  delivered: 'Delivered', cancelled: 'Cancelled', refunded: 'Refunded',
+};
+
+const staffAction = {
+  confirmed: 'Confirm order', shipped: 'Mark as shipped', delivered: 'Mark as delivered', refunded: 'Mark as refunded',
+};
+
+const date = new Intl.DateTimeFormat('en-US', {
+  month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
+export const orderNumber = id => 'Order #' + String(id).padStart(5, '0');
+
+function Timeline({ order }) {
+  const closed = order.status === 'cancelled' || order.status === 'refunded';
+  const upcoming = closed ? [] : fulfillment.slice(fulfillment.findIndex(step => step === order.status) + 1);
+  return (
+    <ol className="timeline" aria-label="Order history">
+      {order.history.map(event => (
+        <li key={event.status} className={event.status}>
+          <span>{event.status === 'cancelled' ? <X size={14} /> : <Check size={14} />}</span>
+          {label[event.status]}
+          <time dateTime={event.changedAt}>{date.format(new Date(event.changedAt))}</time>
+        </li>
+      ))}
+      {upcoming.map(status => (
+        <li key={status} className="upcoming"><span />{label[status]}<small>Not yet</small></li>
+      ))}
+    </ol>
+  );
+}
+
+function statusNote(order) {
+  const paid = order.history.some(event => event.status === 'paid');
+  if (order.status === 'pending') {
+    const deadline = new Date(Date.parse(order.createdAt) + paymentWindowMinutes * 60_000);
+    return `Your items are reserved until ${time.format(deadline)}. Unpaid orders are then cancelled.`;
+  }
+  if (order.status === 'cancelled') {
+    return 'This order was cancelled. All items were returned to stock.' + (paid ? ' Your refund is on its way.' : '');
+  }
+  if (order.status === 'refunded') return 'This order was cancelled and refunded.';
+  return '';
+}
+
+function LoadError({ error, busy, retry }) {
+  return error && <p role="alert" className="notice">{error} <button disabled={busy} onClick={retry}>Try again</button></p>;
+}
+
+const pastOf = order => order?.history.map(event => event.status) ?? [];
+const isSettled = order => !statuses.some(status => canTransition(pastOf(order), status));
+
+function OrderDetail({ shop, id, token, staff, onSignedOut, back }) {
+  const [failure, setFailure] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const path = '/orders/' + id;
+  const load = useCallback(async signal =>
+    (await api(path, { token, signal })).order, [path, token]);
+  const { data: order, error, busy, run, reload } = useLive(load, { onSignedOut, settled: isSettled });
+
+  async function update(request) {
+    if (busy) return;
+    setFailure('');
+    await run(async signal => {
+      try {
+        const { order } = await request();
+        if (order.status === 'cancelled') void shop.refresh();
+        return order;
+      } catch (e) {
+        // Someone else may have changed the order first. Show where it stands.
+        setFailure(errorMessage(e));
+        return load(signal);
+      }
+    });
+    setConfirming(false);
+  }
+
+  const change = status =>
+    void update(() => api(path + '/status', { method: 'PATCH', body: { status }, token }));
+  const pay = () => void update(() => api(path + '/payment', { method: 'POST' }));
+
+  const past = pastOf(order);
+  const next = staff ? statuses.find(status => staffAction[status] && canTransition(past, status)) : undefined;
+  const canCancel = canTransition(past, 'cancelled');
+  const unpaid = !staff && order?.status === 'pending';
+
+  return (
+    <>
+      <div className="drawer-body order-detail">
+        <div className="spread">
+          <button className="minor" disabled={busy} onClick={back}><ArrowLeft size={17} /> All orders</button>
+          {staff && <button className="minor" disabled={busy} onClick={reload}><RefreshCw size={15} /> Refresh</button>}
+        </div>
+        <div className="spread order-heading">
+          <h2>{orderNumber(id)}</h2>
+          {order && <span role="status" aria-label="Current status" className={'badge ' + order.status}>{label[order.status]}</span>}
+        </div>
+        {failure && <p role="alert" className="notice">{failure}</p>}
+        <LoadError error={error} busy={busy} retry={reload} />
+        {!order && busy && <p role="status">Loading order…</p>}
+        {order && <>
+          {statusNote(order) && <p className="muted status-note">{statusNote(order)}</p>}
+          <Timeline order={order} />
+          <h3>Items</h3>
+          <div className="order-lines">
+            {order.items.map(item =>
+              <div className="spread" key={item.productId}>
+                <span>{item.name} × {item.quantity}</span>
+                <span>{money(item.unitPriceCents * item.quantity)}</span>
+              </div>
+            )}
+            <div className="spread total"><span>Order total</span><span>{money(order.totalCents)}</span></div>
+          </div>
+        </>}
+      </div>
+      {order && (next || canCancel) &&
+        <div className="drawer-foot order-actions">
+          {confirming && canCancel ? <>
+            <p>Cancel this order and return all items to stock? This can’t be undone.</p>
+            <button className="primary danger" disabled={busy} onClick={() => change('cancelled')}>Confirm cancellation</button>
+            <button className="text-action" disabled={busy} onClick={() => setConfirming(false)}>Keep order</button>
+          </> : <>
+            {unpaid && <>
+              <button className="primary" disabled={busy} onClick={pay}>Pay {money(order.totalCents)} <ArrowRight size={18} /></button>
+              <p className="small muted">Demo payment · No card is charged</p>
+            </>}
+            {next && <button className="primary" disabled={busy} onClick={() => change(next)}>
+              {staffAction[next]} <ArrowRight size={18} />
+            </button>}
+            {canCancel && <button className="text-action cancel" disabled={busy} onClick={() => setConfirming(true)}>Cancel order</button>}
+          </>}
+        </div>}
+    </>
+  );
+}
+
+function OrderRows({ rows, open }) {
+  if (!rows.length) return <div className="empty"><Package size={36} /><h3>No orders yet</h3></div>;
+  return rows.map(row => (
+    <button key={row.id} className="order-row" onClick={() => open(row.id)}>
+      <span>
+        <strong>{orderNumber(row.id)}</strong>
+        <time dateTime={row.createdAt}>{date.format(new Date(row.createdAt))}</time>
+      </span>
+      <span className={'badge ' + row.status}>{label[row.status]}</span>
+      <span>{money(row.totalCents)}</span>
+      <ChevronRight size={18} />
+    </button>
+  ));
+}
+
+/** Every order for staff, or the signed-in shopper's own. */
+function OrderList({ path, token, heading, onSignedOut, open }) {
+  const load = useCallback(async (signal, current) => {
+    const loaded = current?.orders ?? [];
+    const limit = Math.min(100, Math.max(50, loaded.length));
+    const page = await api(path + '?limit=' + limit, { token, signal });
+    // Keep older pages that the shopper already opened below the refreshed ones.
+    const last = page.orders.at(-1)?.id ?? 0;
+    const older = loaded.filter(order => order.id < last);
+    return current && older.length ? { orders: [...page.orders, ...older], nextCursor: current.nextCursor } : page;
+  }, [path, token]);
+  const { data, error, busy, run, reload } = useLive(load, { onSignedOut });
+
+  const loadMore = ({ orders, nextCursor }) => void run(async signal => {
+    const page = await api(path + '?before=' + nextCursor, { token, signal });
+    return { orders: [...orders, ...page.orders], nextCursor: page.nextCursor };
+  });
+
+  return (
+    <>
+      <div className="spread">
+        <span>{heading}</span>
+        {token && <button className="minor" disabled={busy} onClick={reload}><RefreshCw size={15} /> Refresh</button>}
+      </div>
+      <LoadError error={error} busy={busy} retry={reload} />
+      {!data && busy && <p role="status">Loading orders…</p>}
+      {data && <OrderRows rows={data.orders} open={open} />}
+      {data?.nextCursor && <button className="text-action" disabled={busy} onClick={() => loadMore(data)}>Load more</button>}
+    </>
+  );
+}
+
+export function StaffOrders({ shop }) {
+  const [token, setToken] = useState('');
+  const [selected, setSelected] = useState();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  // The server creates a new token on each start unless one is configured.
+  function expire() {
+    setToken('');
+    setSelected(undefined);
+    setError('This staff token no longer works. Enter the current one.');
+  }
+
+  async function signIn(candidate) {
+    setBusy(true);
+    setError('');
+    try {
+      await api('/orders?limit=1', { token: candidate });
+      setToken(candidate);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!token) {
+    return (
+      <form className="drawer-body staff-login account-form" onSubmit={e => {
+        e.preventDefault();
+        const value = new FormData(e.currentTarget).get('token');
+        if (typeof value === 'string') void signIn(value.trim());
+      }}>
+        <LockKeyhole size={30} />
+        <h3>Staff access</h3>
+        <p className="muted">Use the staff token shown in the server terminal or set in your local environment.</p>
+        <label>Staff token
+          <input type="password" name="token" autoComplete="off" required maxLength={128} />
+        </label>
+        {error && <p className="notice" role="alert">{error}</p>}
+        <button className="primary" disabled={busy}>{busy ? 'Checking…' : 'View orders'} <ArrowRight size={18} /></button>
+      </form>
+    );
+  }
+  if (selected) {
+    return <OrderDetail shop={shop} id={selected} token={token} staff onSignedOut={expire} back={() => setSelected(undefined)} />;
+  }
+  return (
+    <div className="drawer-body orders">
+      <OrderList path="/orders" token={token} heading="All orders" onSignedOut={expire} open={setSelected} />
+    </div>
+  );
+}
+
+export function MyOrders({ shop }) {
+  const [selected, setSelected] = useState(shop.order?.id);
+  const [error, setError] = useState('');
+  const { user } = shop;
+  const onSignedOut = () => void shop.refreshAccount();
+
+  if (selected && user) {
+    return <OrderDetail shop={shop} id={selected} staff={false} onSignedOut={onSignedOut} back={() => setSelected(undefined)} />;
+  }
+
+  if (user) {
+    return (
+      <div className="drawer-body orders">
+        <div className="spread account">
+          <span>{user.name}<span className="muted">{user.email}</span></span>
+          <button className="minor" onClick={() => {
+            shop.signOut().catch(e => setError(errorMessage(e)));
+          }}>Sign out</button>
+        </div>
+        {error && <p role="alert" className="notice">{error}</p>}
+        <OrderList path="/account/orders" heading="Your orders" onSignedOut={onSignedOut} open={setSelected} />
+      </div>
+    );
+  }
+  return (
+    <div className="drawer-body orders">
+      <section className="account-step" aria-labelledby="sign-in">
+        <h3 id="sign-in">Your account</h3>
+        <p className="muted">Sign in to pay for your orders and track them on any device.</p>
+        <AccountForm shop={shop} initial="signIn" />
+      </section>
+    </div>
+  );
+}
